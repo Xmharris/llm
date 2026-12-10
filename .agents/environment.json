@@ -1,0 +1,3 @@
+{
+  "install": "npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund && npm run lint && npm run build"
+}
