@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Eye,
-  EyeOff,
-  Filter,
+  Crosshair,
   Loader2,
   Maximize2,
   Minus,
@@ -13,7 +11,10 @@ import {
   RotateCcw,
   Search,
   Sun,
+  X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { CategoryFilterSidebar } from './components/CategoryFilterSidebar';
 import { ConceptInspector } from './components/ConceptInspector';
 import { SemanticCanvas, type SemanticCanvasHandle } from './components/SemanticCanvas';
 import { WordMathPanel } from './components/WordMathPanel';
@@ -59,9 +60,12 @@ export default function App() {
   }>({ stage: '', percent: 0, detail: '' });
   const [exploreError, setExploreError] = useState<string | null>(null);
 
-  // Interactive Cluster & Graph Controls
+  // Interactive Cluster Filtering & Focus Mode Isolation Controls
   const [hiddenCategoryIds, setHiddenCategoryIds] = useState<Set<string>>(new Set());
-  const [focusedCategoryId, setFocusedCategoryId] = useState<string | null>(null);
+  const [focusedCategoryIds, setFocusedCategoryIds] = useState<Set<string>>(new Set());
+  const [focusModeActive, setFocusModeActive] = useState<boolean>(false);
+  const [isolationStyle, setIsolationStyle] = useState<'isolate' | 'dim'>('isolate');
+  const [minRelevance, setMinRelevance] = useState<number>(0);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState<string>('');
   const [showEdges, setShowEdges] = useState<boolean>(true);
@@ -89,21 +93,22 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Keyboard shortcuts (Escape clears selection/cluster focus)
+  // Keyboard shortcuts (Escape clears selection or exits cluster Focus Mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (selectedNodeId) {
           setSelectedNodeId(null);
-        } else if (focusedCategoryId) {
-          setFocusedCategoryId(null);
+        } else if (focusModeActive || focusedCategoryIds.size > 0) {
+          setFocusModeActive(false);
+          setFocusedCategoryIds(new Set());
           canvasRef.current?.fitAll();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusedCategoryId, selectedNodeId]);
+  }, [focusModeActive, focusedCategoryIds, selectedNodeId]);
 
   const runSemanticExplore = useCallback(async (queryText: string, count: number) => {
     const trimmed = queryText.trim();
@@ -163,7 +168,9 @@ export default function App() {
           } else if (evt.type === 'complete' && evt.data) {
             setAtlas(evt.data);
             setHiddenCategoryIds(new Set());
-            setFocusedCategoryId(null);
+            setFocusedCategoryIds(new Set());
+            setFocusModeActive(false);
+            setMinRelevance(0);
             setSelectedNodeId(null);
             setFilterQuery('');
             setViewMode((prev) => (prev === 'math' ? 'cluster' : prev));
@@ -251,36 +258,123 @@ export default function App() {
     }
   };
 
-  const handleToggleCategoryVisibility = (catId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleToggleCategory = useCallback((catId: string) => {
     setHiddenCategoryIds((prev) => {
       const next = new Set(prev);
-      if (next.has(catId)) next.delete(catId);
-      else next.add(catId);
+      if (next.has(catId)) {
+        next.delete(catId);
+      } else {
+        next.add(catId);
+      }
       return next;
     });
-    if (focusedCategoryId === catId) {
-      setFocusedCategoryId(null);
-    }
-  };
+    // If hiding a currently focused category, remove it from the focus set cleanly
+    setFocusedCategoryIds((prev) => {
+      if (!prev.has(catId)) return prev;
+      const next = new Set(prev);
+      next.delete(catId);
+      if (next.size === 0) {
+        setFocusModeActive(false);
+      }
+      return next;
+    });
+  }, []);
 
-  const handleClickCategory = (catId: string) => {
-    if (hiddenCategoryIds.has(catId)) {
-      setHiddenCategoryIds((prev) => {
-        const next = new Set(prev);
-        next.delete(catId);
-        return next;
-      });
+  const handleShowAllCategories = useCallback(() => {
+    setHiddenCategoryIds(new Set());
+    setFocusModeActive(false);
+    setFocusedCategoryIds(new Set());
+    requestAnimationFrame(() => canvasRef.current?.fitAll());
+  }, []);
+
+  const handleHideAllCategories = useCallback(() => {
+    if (!atlas) return;
+    setHiddenCategoryIds(new Set(atlas.categories.map((c) => c.id)));
+    setFocusModeActive(false);
+    setFocusedCategoryIds(new Set());
+    setSelectedNodeId(null);
+  }, [atlas]);
+
+  const handleInvertCategories = useCallback(() => {
+    if (!atlas) return;
+    setHiddenCategoryIds((prev) => {
+      const next = new Set<string>();
+      for (const c of atlas.categories) {
+        if (!prev.has(c.id)) next.add(c.id);
+      }
+      return next;
+    });
+    setFocusModeActive(false);
+    setFocusedCategoryIds(new Set());
+  }, [atlas]);
+
+  const handleExitFocusMode = useCallback(() => {
+    setFocusModeActive(false);
+    setFocusedCategoryIds(new Set());
+    requestAnimationFrame(() => canvasRef.current?.fitAll());
+  }, []);
+
+  const handleToggleFocusMode = useCallback(() => {
+    if (focusModeActive) {
+      handleExitFocusMode();
+      return;
     }
-    if (focusedCategoryId === catId) {
-      setFocusedCategoryId(null);
-      canvasRef.current?.fitAll();
-    } else {
+    if (!atlas || atlas.categories.length === 0) return;
+    setSelectedNodeId(null);
+    const firstVisible =
+      atlas.categories.find((c) => !hiddenCategoryIds.has(c.id)) ?? atlas.categories[0];
+    if (!firstVisible) return;
+    // Ensure category is visible when focusing
+    setHiddenCategoryIds((prev) => {
+      if (!prev.has(firstVisible.id)) return prev;
+      const next = new Set(prev);
+      next.delete(firstVisible.id);
+      return next;
+    });
+    const nextFocus = new Set<string>([firstVisible.id]);
+    setFocusedCategoryIds(nextFocus);
+    setFocusModeActive(true);
+    requestAnimationFrame(() => canvasRef.current?.zoomToCategories([firstVisible.id]));
+  }, [atlas, focusModeActive, handleExitFocusMode, hiddenCategoryIds]);
+
+  const handleToggleFocusCategory = useCallback(
+    (catId: string | null) => {
+      if (!catId) {
+        handleExitFocusMode();
+        return;
+      }
+
       setSelectedNodeId(null);
-      setFocusedCategoryId(catId);
-      canvasRef.current?.zoomToCategory(catId);
-    }
-  };
+
+      // Ensure clicked category is visible
+      if (hiddenCategoryIds.has(catId)) {
+        setHiddenCategoryIds((prev) => {
+          const next = new Set(prev);
+          next.delete(catId);
+          return next;
+        });
+      }
+
+      const next = new Set<string>(focusModeActive ? focusedCategoryIds : []);
+      if (focusModeActive && next.has(catId)) {
+        next.delete(catId);
+      } else {
+        next.add(catId);
+      }
+
+      if (next.size === 0) {
+        setFocusModeActive(false);
+        setFocusedCategoryIds(new Set());
+        requestAnimationFrame(() => canvasRef.current?.fitAll());
+      } else {
+        setFocusModeActive(true);
+        setFocusedCategoryIds(next);
+        const ids = Array.from(next);
+        requestAnimationFrame(() => canvasRef.current?.zoomToCategories(ids));
+      }
+    },
+    [focusModeActive, focusedCategoryIds, handleExitFocusMode, hiddenCategoryIds]
+  );
 
   const handleExpandNeighbors = async (node: SemanticNode) => {
     if (!atlas || isExpandingNode) return;
@@ -387,10 +481,10 @@ export default function App() {
     return atlas.nodes.find((n) => n.id === selectedNodeId) || null;
   }, [atlas, selectedNodeId]);
 
-  const focusedCategory = useMemo(() => {
-    if (!atlas || !focusedCategoryId) return null;
-    return atlas.categories.find((c) => c.id === focusedCategoryId) || null;
-  }, [atlas, focusedCategoryId]);
+  const focusedCategories = useMemo(() => {
+    if (!atlas || !focusModeActive || focusedCategoryIds.size === 0) return [];
+    return atlas.categories.filter((c) => focusedCategoryIds.has(c.id));
+  }, [atlas, focusModeActive, focusedCategoryIds]);
 
   const matchedFilterCount = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -398,21 +492,23 @@ export default function App() {
     return atlas.nodes.filter(
       (n) =>
         !hiddenCategoryIds.has(n.categoryId) &&
+        (n.isSeed || n.relevance >= minRelevance) &&
         (n.word.toLowerCase().includes(q) || n.definition.toLowerCase().includes(q))
     ).length;
-  }, [atlas, filterQuery, hiddenCategoryIds]);
+  }, [atlas, filterQuery, hiddenCategoryIds, minRelevance]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#080B12] dark:text-slate-100 transition-colors duration-200">
       {/* Strict 3-Zone Top Bar */}
       <header className="flex h-13 shrink-0 items-center justify-between gap-8 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D121E] px-5">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 1: Single-line Brand Wordmark + Sidebar Toggle */}
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
-            aria-label={sidebarOpen ? 'Hide control panel' : 'Show control panel'}
-            className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors lg:hidden"
+            aria-label={sidebarOpen ? 'Hide filtering sidebar' : 'Show filtering sidebar'}
+            title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors"
           >
             {sidebarOpen ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -479,11 +575,11 @@ export default function App() {
 
       {/* Main Asymmetric Split Console Workspace */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Control & Explorer Sidebar */}
+        {/* Collapsible Dynamic Filtering & Explorer Sidebar */}
         <aside
           className={`${
             sidebarOpen ? 'flex' : 'hidden'
-          } lg:flex w-[328px] xl:w-[352px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D121E] z-20 absolute inset-y-0 left-0 lg:static shadow-xl lg:shadow-none`}
+          } w-[332px] xl:w-[356px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D121E] z-20 absolute inset-y-0 left-0 lg:static shadow-xl lg:shadow-none`}
         >
           {/* Search & Word Count Controller (Always immediately accessible) */}
           <div className="border-b border-slate-200 dark:border-slate-800/90 p-4">
@@ -610,169 +706,33 @@ export default function App() {
                 onFitVectorPlane={() => canvasRef.current?.fitWordMath()}
               />
             ) : (
-              <div className="flex flex-col gap-5">
-                {/* Filter within loaded semantic field */}
-                <div>
-                  <div className="relative">
-                    <Filter className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      value={filterQuery}
-                      onChange={(e) => setFilterQuery(e.target.value)}
-                      placeholder="Highlight concepts in map..."
-                      className="h-8.5 w-full rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 pl-8 pr-12 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-500 dark:focus:border-sky-400 focus:outline-none"
-                    />
-                    {matchedFilterCount !== null && (
-                      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] tabular-nums text-amber-600 dark:text-amber-400">
-                        {matchedFilterCount}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Semantic Categories Legend & Cluster Zoom Navigator */}
-                <div>
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Semantic Categories
-                    </h2>
-                    {focusedCategoryId ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFocusedCategoryId(null);
-                          canvasRef.current?.fitAll();
-                        }}
-                        className="text-xs font-medium text-blue-600 dark:text-sky-400 hover:underline"
-                      >
-                        Show All
-                      </button>
-                    ) : (
-                      <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                        {atlas ? `${atlas.categories.length} clusters` : '—'}
-                      </span>
-                    )}
-                  </div>
-
-                  {atlas ? (
-                    <div className="mt-2.5 flex flex-col gap-1">
-                      {atlas.categories.map((cat) => {
-                        const col = getCategoryColor(cat.colorIndex, isDark);
-                        const isHidden = hiddenCategoryIds.has(cat.id);
-                        const isFocused = focusedCategoryId === cat.id;
-
-                        return (
-                          <div
-                            key={cat.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => handleClickCategory(cat.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                handleClickCategory(cat.id);
-                              }
-                            }}
-                            className={`group flex items-start justify-between gap-2 rounded-md px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                              isFocused
-                                ? 'bg-slate-100 dark:bg-slate-800/90'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                            } ${isHidden ? 'opacity-45' : ''}`}
-                          >
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <span
-                                className="mt-1 h-2.5 w-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: col.primary }}
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {cat.name}
-                                </div>
-                                <div className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2">
-                                  {cat.description}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                                {cat.wordCount}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => handleToggleCategoryVisibility(cat.id, e)}
-                                aria-label={isHidden ? `Show ${cat.name}` : `Hide ${cat.name}`}
-                                className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
-                              >
-                                {isHidden ? (
-                                  <EyeOff className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Eye className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="mt-3 text-xs text-slate-400">
-                      Run a semantic search to populate clusters.
-                    </div>
-                  )}
-                </div>
-
-                {/* Display & Layer Controls */}
-                <div className="border-t border-slate-200 dark:border-slate-800/90 pt-4">
-                  <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Canvas Layers
-                  </h2>
-
-                  <div className="mt-2.5 flex flex-col gap-2.5">
-                    <label className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                      <span>Knowledge Graph Edges</span>
-                      <input
-                        type="checkbox"
-                        checked={showEdges}
-                        onChange={(e) => setShowEdges(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-blue-600 dark:accent-sky-400 rounded"
-                      />
-                    </label>
-
-                    <label className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                      <span>Cluster Territories</span>
-                      <input
-                        type="checkbox"
-                        checked={showTerritories}
-                        onChange={(e) => setShowTerritories(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-blue-600 dark:accent-sky-400 rounded"
-                      />
-                    </label>
-
-                    <div>
-                      <div className="text-xs text-slate-600 dark:text-slate-300 mb-1.5">
-                        Label Density
-                      </div>
-                      <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 dark:bg-slate-900 p-0.5">
-                        {(['sparse', 'balanced', 'dense'] as const).map((level) => (
-                          <button
-                            key={level}
-                            type="button"
-                            onClick={() => setLabelDensity(level)}
-                            className={`rounded py-1 text-[11px] font-medium capitalize transition-colors ${
-                              labelDensity === level
-                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                          >
-                            {level}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <CategoryFilterSidebar
+                atlas={atlas}
+                isDark={isDark}
+                hiddenCategoryIds={hiddenCategoryIds}
+                focusedCategoryIds={focusedCategoryIds}
+                focusModeActive={focusModeActive}
+                isolationStyle={isolationStyle}
+                minRelevance={minRelevance}
+                filterQuery={filterQuery}
+                matchedFilterCount={matchedFilterCount}
+                showEdges={showEdges}
+                showTerritories={showTerritories}
+                labelDensity={labelDensity}
+                onFilterQueryChange={setFilterQuery}
+                onMinRelevanceChange={setMinRelevance}
+                onToggleCategory={handleToggleCategory}
+                onShowAllCategories={handleShowAllCategories}
+                onHideAllCategories={handleHideAllCategories}
+                onInvertCategories={handleInvertCategories}
+                onToggleFocusCategory={handleToggleFocusCategory}
+                onToggleFocusMode={handleToggleFocusMode}
+                onExitFocusMode={handleExitFocusMode}
+                onIsolationStyleChange={setIsolationStyle}
+                onShowEdgesChange={setShowEdges}
+                onShowTerritoriesChange={setShowTerritories}
+                onLabelDensityChange={setLabelDensity}
+              />
             )}
           </div>
         </aside>
@@ -785,7 +745,10 @@ export default function App() {
             viewMode={viewMode}
             isDark={isDark}
             hiddenCategoryIds={hiddenCategoryIds}
-            focusedCategoryId={focusedCategoryId}
+            focusedCategoryIds={focusedCategoryIds}
+            focusModeActive={focusModeActive}
+            isolationStyle={isolationStyle}
+            minRelevance={minRelevance}
             selectedNodeId={selectedNodeId}
             filterQuery={filterQuery}
             showEdges={showEdges}
@@ -796,7 +759,7 @@ export default function App() {
               setSelectedNodeId(id);
               if (id) canvasRef.current?.focusNode(id);
             }}
-            onFocusCategory={setFocusedCategoryId}
+            onFocusCategory={handleToggleFocusCategory}
             onSelectMathCandidate={(word) => {
               setSearchInput(word);
               runSemanticExplore(word, wordCount);
@@ -804,7 +767,7 @@ export default function App() {
             onZoomChange={setZoomPercent}
           />
 
-          {/* Top-Left Contextual Atlas Breadcrumb */}
+          {/* Top-Left Contextual Atlas Breadcrumb & Active Focus Isolation Bar */}
           <div className="pointer-events-none absolute left-4 top-4 z-10 flex max-w-[calc(100%-2rem)] flex-col gap-1.5">
             {viewMode === 'math' && mathResult ? (
               <div className="pointer-events-auto inline-flex items-center gap-3 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white/92 dark:bg-[#0D121E]/92 px-3.5 py-2 backdrop-blur-xs">
@@ -823,24 +786,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setFocusedCategoryId(null);
+                    handleExitFocusMode();
                     setSelectedNodeId(null);
-                    canvasRef.current?.fitAll();
                   }}
                   className="font-display text-xs font-bold text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
                 >
                   {atlas.seed}
                 </button>
-                {focusedCategory && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                      /
-                    </span>
-                    <span className="text-xs font-semibold text-blue-600 dark:text-sky-400">
-                      {focusedCategory.name}
-                    </span>
-                  </>
-                )}
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                   ·
                 </span>
@@ -853,21 +805,75 @@ export default function App() {
                 <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                   {atlas.edges.length.toLocaleString()} links
                 </span>
-                {focusedCategory && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFocusedCategoryId(null);
-                      canvasRef.current?.fitAll();
-                    }}
-                    className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    All Clusters
-                  </button>
+                {hiddenCategoryIds.size > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleShowAllCategories}
+                      className="text-xs font-medium text-blue-600 dark:text-sky-400 hover:underline"
+                    >
+                      {hiddenCategoryIds.size} hidden (Show all)
+                    </button>
+                  </>
                 )}
               </div>
             ) : null}
+
+            {/* Animated Focus Mode Isolation Strip */}
+            <AnimatePresence>
+              {viewMode !== 'math' && focusModeActive && focusedCategories.length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  className="pointer-events-auto inline-flex flex-wrap items-center gap-2 rounded-lg border border-blue-200/90 dark:border-sky-800/80 bg-white/95 dark:bg-[#0D121E]/95 px-3 py-1.5 shadow-sm backdrop-blur-xs"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-600 dark:text-sky-400 whitespace-nowrap">
+                    <Crosshair className="h-3.5 w-3.5" />
+                    Focus Mode
+                  </span>
+
+                  <span aria-hidden="true" className="h-3.5 w-px bg-slate-200 dark:bg-slate-800" />
+
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    {focusedCategories.map((cat) => {
+                      const col = getCategoryColor(cat.colorIndex, isDark);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => handleToggleFocusCategory(cat.id)}
+                          title={`Remove ${cat.name} from focus`}
+                          className="group inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full shrink-0"
+                            style={{ backgroundColor: col.primary }}
+                          />
+                          <span>{cat.name}</span>
+                          <X className="h-3 w-3 text-slate-400 group-hover:text-rose-500" />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <span aria-hidden="true" className="h-3.5 w-px bg-slate-200 dark:bg-slate-800" />
+
+                  <button
+                    type="button"
+                    onClick={handleExitFocusMode}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap transition-colors"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Exit
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Error Alert Banner */}
             {exploreError && (
@@ -909,11 +915,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setFocusedCategoryId(null);
-                canvasRef.current?.fitAll();
+                if (focusModeActive && focusedCategoryIds.size > 0) {
+                  canvasRef.current?.zoomToCategories(Array.from(focusedCategoryIds));
+                } else {
+                  canvasRef.current?.fitAll();
+                }
               }}
-              aria-label="Fit entire map"
-              title="Fit entire map"
+              aria-label="Fit view"
+              title={focusModeActive ? 'Fit focused clusters' : 'Fit entire map'}
               className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               <Maximize2 className="h-3.5 w-3.5" />

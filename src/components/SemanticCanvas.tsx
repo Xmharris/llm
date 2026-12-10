@@ -26,6 +26,7 @@ export interface SemanticCanvasHandle {
   zoomOut: () => void;
   fitAll: () => void;
   zoomToCategory: (categoryId: string) => void;
+  zoomToCategories: (categoryIds: string[]) => void;
   focusNode: (nodeId: string) => void;
   fitWordMath: () => void;
 }
@@ -35,7 +36,10 @@ interface SemanticCanvasProps {
   viewMode: ViewMode;
   isDark: boolean;
   hiddenCategoryIds: Set<string>;
-  focusedCategoryId: string | null;
+  focusedCategoryIds: Set<string>;
+  focusModeActive: boolean;
+  isolationStyle: 'isolate' | 'dim';
+  minRelevance: number;
   selectedNodeId: string | null;
   filterQuery: string;
   showEdges: boolean;
@@ -52,6 +56,7 @@ interface AnimatedNodeState {
   x: number;
   y: number;
   alpha: number;
+  scale: number;
 }
 
 export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasProps>(
@@ -61,7 +66,10 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       viewMode,
       isDark,
       hiddenCategoryIds,
-      focusedCategoryId,
+      focusedCategoryIds,
+      focusModeActive,
+      isolationStyle,
+      minRelevance,
       selectedNodeId,
       filterQuery,
       showEdges,
@@ -84,8 +92,9 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
     const targetCamRef = useRef({ x: 0, y: 0, zoom: 0.75 });
     const sizeRef = useRef({ width: 960, height: 640 });
 
-    // Smooth per-node animated coordinates
+    // Smooth per-node and per-hull animated state
     const nodeAnimRef = useRef<Map<string, AnimatedNodeState>>(new Map());
+    const hullAlphaRef = useRef<Map<string, number>>(new Map());
     const hoveredNodeIdRef = useRef<string | null>(null);
     const hoveredCategoryIdRef = useRef<string | null>(null);
     const hoveredMathWordRef = useRef<string | null>(null);
@@ -176,10 +185,13 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       fitBounds(minX - 70, maxX + 70, minY - 70, maxY + 70, 88);
     }, [atlas, fitBounds, hiddenCategoryIds, viewMode, wordMathResult]);
 
-    const zoomToCategory = useCallback(
-      (categoryId: string) => {
-        if (!atlas) return;
-        const members = atlas.nodes.filter((n) => n.categoryId === categoryId);
+    const zoomToCategories = useCallback(
+      (categoryIds: string[]) => {
+        if (!atlas || categoryIds.length === 0) return;
+        const idSet = new Set(categoryIds);
+        const members = atlas.nodes.filter(
+          (n) => idSet.has(n.categoryId) && !hiddenCategoryIds.has(n.categoryId)
+        );
         if (members.length === 0) return;
         let minX = Infinity,
           maxX = -Infinity,
@@ -193,9 +205,16 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           minY = Math.min(minY, ny);
           maxY = Math.max(maxY, ny);
         }
-        fitBounds(minX - 48, maxX + 48, minY - 48, maxY + 48, 104);
+        fitBounds(minX - 54, maxX + 54, minY - 54, maxY + 54, 108);
       },
-      [atlas, fitBounds, viewMode]
+      [atlas, fitBounds, hiddenCategoryIds, viewMode]
+    );
+
+    const zoomToCategory = useCallback(
+      (categoryId: string) => {
+        zoomToCategories([categoryId]);
+      },
+      [zoomToCategories]
     );
 
     const focusNode = useCallback(
@@ -232,10 +251,11 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
         },
         fitAll,
         zoomToCategory,
+        zoomToCategories,
         focusNode,
         fitWordMath: fitAll,
       }),
-      [fitAll, focusNode, zoomToCategory]
+      [fitAll, focusNode, zoomToCategories, zoomToCategory]
     );
 
     // Sync initial node animations and auto-fit when a new atlas arrives
@@ -246,11 +266,12 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
 
       if (isBrandNewAtlas) {
         map.clear();
+        hullAlphaRef.current.clear();
         for (const n of atlas.nodes) {
           const tx = viewMode === 'graph' ? n.graphX : n.clusterX;
           const ty = viewMode === 'graph' ? n.graphY : n.clusterY;
           // Gentle bloom from 78% toward target coordinates on fresh search
-          map.set(n.id, { x: tx * 0.78, y: ty * 0.78, alpha: 0.05 });
+          map.set(n.id, { x: tx * 0.78, y: ty * 0.78, alpha: 0.05, scale: 0.4 });
         }
         lastAtlasTimestampRef.current = atlas.generatedAt;
         // Delay slightly so container dimensions are measured
@@ -261,7 +282,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           if (!map.has(n.id)) {
             const tx = viewMode === 'graph' ? n.graphX : n.clusterX;
             const ty = viewMode === 'graph' ? n.graphY : n.clusterY;
-            map.set(n.id, { x: tx * 0.92, y: ty * 0.92, alpha: 0.1 });
+            map.set(n.id, { x: tx * 0.92, y: ty * 0.92, alpha: 0.1, scale: 0.5 });
           }
         }
       }
@@ -307,7 +328,10 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       viewMode,
       isDark,
       hiddenCategoryIds,
-      focusedCategoryId,
+      focusedCategoryIds,
+      focusModeActive,
+      isolationStyle,
+      minRelevance,
       selectedNodeId,
       filterQuery,
       showEdges,
@@ -321,7 +345,10 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       viewMode,
       isDark,
       hiddenCategoryIds,
-      focusedCategoryId,
+      focusedCategoryIds,
+      focusModeActive,
+      isolationStyle,
+      minRelevance,
       selectedNodeId,
       filterQuery,
       showEdges,
@@ -560,7 +587,10 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           viewMode: mode,
           isDark: dark,
           hiddenCategoryIds: hiddenCats,
-          focusedCategoryId: focusCat,
+          focusedCategoryIds: focusCats,
+          focusModeActive: focusOn,
+          isolationStyle: isoStyle,
+          minRelevance: minRel,
           selectedNodeId: selId,
           filterQuery: fq,
           showEdges: edgesOn,
@@ -632,53 +662,22 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           return;
         }
 
-        // Interpolate all node animated positions smoothly toward target view coordinates
+        // Smoothly interpolate all node positions, opacity, and scale for fluid filtering & focus isolation
         const nodeLerp = 1 - Math.exp(-7.5 * dt);
+        const visLerp = 1 - Math.exp(-10.5 * dt);
         const animMap = nodeAnimRef.current;
-        const visibleNodes: SemanticNode[] = [];
-        const visibleNodeById = new Map<string, SemanticNode>();
-        const screenPosById = new Map<string, { sx: number; sy: number; wx: number; wy: number }>();
-
-        for (const n of curAtlas.nodes) {
-          if (hiddenCats.has(n.categoryId)) continue;
-          const tx = mode === 'graph' ? n.graphX : n.clusterX;
-          const ty = mode === 'graph' ? n.graphY : n.clusterY;
-          let st = animMap.get(n.id);
-          if (!st) {
-            st = { x: tx, y: ty, alpha: 0.1 };
-            animMap.set(n.id, st);
-          } else {
-            st.x += (tx - st.x) * nodeLerp;
-            st.y += (ty - st.y) * nodeLerp;
-            st.alpha += (1 - st.alpha) * Math.min(1, nodeLerp * 1.4);
-          }
-          const sx = (st.x - cam.x) * cam.zoom + width / 2;
-          const sy = (st.y - cam.y) * cam.zoom + height / 2;
-          visibleNodes.push(n);
-          visibleNodeById.set(n.id, n);
-          screenPosById.set(n.id, { sx, sy, wx: st.x, wy: st.y });
-        }
+        const hullAlphaMap = hullAlphaRef.current;
+        const hasActiveFocusIsolation = focusOn && focusCats.size > 0;
 
         const activeFocusNodeId = selId || hoveredNodeIdRef.current;
-        const egoNeighborIds = new Set<string>();
-        const egoEdgeIds = new Set<string>();
-        if (activeFocusNodeId) {
-          egoNeighborIds.add(activeFocusNodeId);
-          for (const e of curAtlas.edges) {
-            if (e.source === activeFocusNodeId && visibleNodeById.has(e.target)) {
-              egoNeighborIds.add(e.target);
-              egoEdgeIds.add(e.id);
-            } else if (e.target === activeFocusNodeId && visibleNodeById.has(e.source)) {
-              egoNeighborIds.add(e.source);
-              egoEdgeIds.add(e.id);
-            }
-          }
-        }
-
         const normalizedFilter = fq.trim().toLowerCase();
+
+        // Precompute filter hits & ego-network among non-hidden nodes
         const filterMatches = new Set<string>();
         if (normalizedFilter) {
-          for (const n of visibleNodes) {
+          for (const n of curAtlas.nodes) {
+            if (hiddenCats.has(n.categoryId)) continue;
+            if (!n.isSeed && n.relevance < minRel) continue;
             if (
               n.word.toLowerCase().includes(normalizedFilter) ||
               n.definition.toLowerCase().includes(normalizedFilter)
@@ -688,22 +687,117 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           }
         }
 
-        // 1. Draw Cluster Territory Hulls (smooth organic contours)
+        const renderedNodes: SemanticNode[] = [];
+        const renderedNodeById = new Map<string, SemanticNode>();
+        const screenPosById = new Map<
+          string,
+          { sx: number; sy: number; wx: number; wy: number; alpha: number; scale: number }
+        >();
+
+        for (const n of curAtlas.nodes) {
+          const tx = mode === 'graph' ? n.graphX : n.clusterX;
+          const ty = mode === 'graph' ? n.graphY : n.clusterY;
+
+          const isCategoryHidden = hiddenCats.has(n.categoryId);
+          const belowRelevance = !n.isSeed && n.relevance < minRel;
+          const isInFocusedCluster = !hasActiveFocusIsolation || focusCats.has(n.categoryId);
+
+          let targetAlpha = 1;
+          let targetScale = 1;
+          if (isCategoryHidden || belowRelevance) {
+            targetAlpha = 0;
+            targetScale = 0.35;
+          } else if (hasActiveFocusIsolation && !isInFocusedCluster) {
+            if (isoStyle === 'isolate') {
+              targetAlpha = 0;
+              targetScale = 0.45;
+            } else {
+              targetAlpha = 0.085;
+              targetScale = 0.72;
+            }
+          }
+
+          let st = animMap.get(n.id);
+          if (!st) {
+            st = { x: tx, y: ty, alpha: targetAlpha * 0.1, scale: 0.5 };
+            animMap.set(n.id, st);
+          } else {
+            st.x += (tx - st.x) * nodeLerp;
+            st.y += (ty - st.y) * nodeLerp;
+            st.alpha += (targetAlpha - st.alpha) * visLerp;
+            st.scale += (targetScale - st.scale) * visLerp;
+          }
+
+          if (st.alpha < 0.012 && targetAlpha === 0) {
+            st.alpha = 0;
+            continue;
+          }
+
+          const sx = (st.x - cam.x) * cam.zoom + width / 2;
+          const sy = (st.y - cam.y) * cam.zoom + height / 2;
+          renderedNodes.push(n);
+          renderedNodeById.set(n.id, n);
+          screenPosById.set(n.id, { sx, sy, wx: st.x, wy: st.y, alpha: st.alpha, scale: st.scale });
+        }
+
+        const egoNeighborIds = new Set<string>();
+        const egoEdgeIds = new Set<string>();
+        if (activeFocusNodeId && renderedNodeById.has(activeFocusNodeId)) {
+          egoNeighborIds.add(activeFocusNodeId);
+          for (const e of curAtlas.edges) {
+            if (e.source === activeFocusNodeId && renderedNodeById.has(e.target)) {
+              const pT = screenPosById.get(e.target);
+              if (pT && pT.alpha > 0.15) {
+                egoNeighborIds.add(e.target);
+                egoEdgeIds.add(e.id);
+              }
+            } else if (e.target === activeFocusNodeId && renderedNodeById.has(e.source)) {
+              const pS = screenPosById.get(e.source);
+              if (pS && pS.alpha > 0.15) {
+                egoNeighborIds.add(e.source);
+                egoEdgeIds.add(e.id);
+              }
+            }
+          }
+        }
+
+        // 1. Draw Cluster Territory Hulls with smooth animated opacity transitions
         const nextHullCache = new Map<string, Point2D[]>();
         if (hullsOn) {
           for (const cat of curAtlas.categories) {
-            if (hiddenCats.has(cat.id)) continue;
+            const isCatHidden = hiddenCats.has(cat.id);
+            const isCatFocused = hasActiveFocusIsolation && focusCats.has(cat.id);
+            const isCatDimmedByFocus = hasActiveFocusIsolation && !isCatFocused;
+
+            const targetHullAlpha = isCatHidden
+              ? 0
+              : isCatDimmedByFocus
+                ? isoStyle === 'isolate'
+                  ? 0
+                  : 0.12
+                : mode === 'graph'
+                  ? 0.5
+                  : 1;
+
+            const prevHullAlpha = hullAlphaMap.get(cat.id) ?? targetHullAlpha;
+            const curHullAlpha = prevHullAlpha + (targetHullAlpha - prevHullAlpha) * visLerp;
+            hullAlphaMap.set(cat.id, curHullAlpha);
+
+            if (curHullAlpha < 0.015) continue;
+
             const catPts: Point2D[] = [];
-            for (const n of visibleNodes) {
+            for (const n of renderedNodes) {
               if (n.categoryId !== cat.id || n.isSeed) continue;
               const p = screenPosById.get(n.id);
-              if (p) catPts.push({ x: p.wx, y: p.wy });
+              if (p && p.alpha > 0.05) catPts.push({ x: p.wx, y: p.wy });
             }
             if (catPts.length === 0) continue;
 
             const rawHull = computeConvexHull(catPts);
             const paddedWorldHull = expandHull(rawHull, 32);
-            nextHullCache.set(cat.id, paddedWorldHull);
+            if (!isCatHidden && !(isCatDimmedByFocus && isoStyle === 'isolate')) {
+              nextHullCache.set(cat.id, paddedWorldHull);
+            }
 
             const screenHull = paddedWorldHull.map((pt) => ({
               x: (pt.x - cam.x) * cam.zoom + width / 2,
@@ -711,16 +805,15 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
             }));
 
             const color = getCategoryColor(cat.colorIndex, dark);
-            const isCatFocused = focusCat === cat.id || hoveredCategoryIdRef.current === cat.id;
-            const dimCat = focusCat && focusCat !== cat.id;
+            const highlightBorder = isCatFocused || hoveredCategoryIdRef.current === cat.id;
 
             ctx.save();
-            ctx.globalAlpha = mode === 'graph' ? (dimCat ? 0.25 : 0.48) : dimCat ? 0.35 : 1;
+            ctx.globalAlpha = curHullAlpha;
             traceSmoothClosedPath(ctx, screenHull);
             ctx.fillStyle = color.hullFill;
             ctx.fill();
-            ctx.lineWidth = isCatFocused ? 1.8 : 1;
-            ctx.strokeStyle = isCatFocused ? color.primary : color.hullStroke;
+            ctx.lineWidth = highlightBorder ? 2 : 1;
+            ctx.strokeStyle = highlightBorder ? color.primary : color.hullStroke;
             if (mode === 'graph') ctx.setLineDash([5, 5]);
             ctx.stroke();
             ctx.restore();
@@ -728,7 +821,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
         }
         hullCacheRef.current = nextHullCache;
 
-        // 2. Draw Knowledge Graph Edges
+        // 2. Draw Knowledge Graph Edges (smoothly modulated by endpoint animated alphas)
         const shouldDrawEdges = edgesOn || mode === 'graph' || Boolean(activeFocusNodeId);
         if (shouldDrawEdges) {
           const baseEdgeOpacity =
@@ -736,14 +829,19 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               ? curAtlas.nodes.length > 400
                 ? 0.22
                 : 0.34
-              : curAtlas.nodes.length > 400
-                ? 0.1
-                : 0.18;
+              : hasActiveFocusIsolation
+                ? 0.28
+                : curAtlas.nodes.length > 400
+                  ? 0.1
+                  : 0.18;
 
           for (const e of curAtlas.edges) {
             const pA = screenPosById.get(e.source);
             const pB = screenPosById.get(e.target);
             if (!pA || !pB) continue;
+
+            const edgeVis = Math.min(pA.alpha, pB.alpha);
+            if (edgeVis < 0.02) continue;
 
             // Frustum cull edges completely outside viewport
             if (
@@ -757,11 +855,20 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
 
             const isEgo = egoEdgeIds.has(e.id);
             if (activeFocusNodeId && !isEgo && curAtlas.nodes.length > 260) {
-              continue; // Keep high-N focus crisp and uncluttered
+              continue;
             }
 
-            const srcNode = visibleNodeById.get(e.source)!;
+            const srcNode = renderedNodeById.get(e.source)!;
+            const tgtNode = renderedNodeById.get(e.target)!;
             const catColor = getCategoryColor(srcNode.categoryIndex, dark);
+
+            // Highlight bridges between multiple focused clusters in Focus Mode!
+            const isFocusedBridge =
+              hasActiveFocusIsolation &&
+              focusCats.size >= 2 &&
+              e.isCrossCluster &&
+              focusCats.has(srcNode.categoryId) &&
+              focusCats.has(tgtNode.categoryId);
 
             // Subtle quadratic curvature
             const dx = pB.sx - pA.sx;
@@ -772,15 +879,20 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
             ctx.save();
             if (isEgo) {
               ctx.strokeStyle = catColor.primary;
-              ctx.globalAlpha = 0.85;
+              ctx.globalAlpha = 0.85 * edgeVis;
               ctx.lineWidth = 1.85;
+            } else if (isFocusedBridge) {
+              ctx.strokeStyle = dark ? '#FBBF24' : '#D97706';
+              ctx.globalAlpha = 0.65 * edgeVis;
+              ctx.lineWidth = 1.45;
             } else {
               ctx.strokeStyle = e.isCrossCluster
                 ? dark
                   ? '#94A3B8'
                   : '#64748B'
                 : catColor.primary;
-              ctx.globalAlpha = activeFocusNodeId ? baseEdgeOpacity * 0.25 : baseEdgeOpacity;
+              ctx.globalAlpha =
+                (activeFocusNodeId ? baseEdgeOpacity * 0.25 : baseEdgeOpacity) * edgeVis;
               ctx.lineWidth = e.isCrossCluster ? 0.9 : 1.05;
               if (e.isCrossCluster && mode === 'cluster') {
                 ctx.setLineDash([4, 4]);
@@ -805,6 +917,8 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               const pA = screenPosById.get(e.source);
               const pB = screenPosById.get(e.target);
               if (!pA || !pB) continue;
+              const edgeVis = Math.min(pA.alpha, pB.alpha);
+              if (edgeVis < 0.2) continue;
               const dist = Math.hypot(pB.sx - pA.sx, pB.sy - pA.sy);
               if (dist < 64) continue;
               const dx = pB.sx - pA.sx;
@@ -813,6 +927,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               const my = (pA.sy + pB.sy) / 2 + dx * 0.04;
               const label = e.relation;
               const tw = ctx.measureText(label).width;
+              ctx.globalAlpha = edgeVis;
               ctx.fillStyle = dark ? 'rgba(8, 11, 18, 0.86)' : 'rgba(248, 250, 252, 0.92)';
               ctx.fillRect(mx - tw / 2 - 4, my - 7, tw + 8, 14);
               ctx.fillStyle = dark ? '#CBD5E1' : '#334155';
@@ -822,11 +937,11 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           }
         }
 
-        // 3. Draw Nodes
+        // 3. Draw Nodes with smooth scale & alpha transitions
         const sizeScale = curAtlas.nodes.length > 500 ? 0.78 : curAtlas.nodes.length > 200 ? 0.9 : 1.0;
         const zoomNodeFactor = Math.max(0.65, Math.min(1.55, Math.pow(cam.zoom, 0.35)));
 
-        for (const n of visibleNodes) {
+        for (const n of renderedNodes) {
           const p = screenPosById.get(n.id);
           if (!p) continue;
           if (p.sx < -24 || p.sx > width + 24 || p.sy < -24 || p.sy > height + 24) continue;
@@ -837,14 +952,14 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           const isEgo = egoNeighborIds.has(n.id);
           const isFilterHit = filterMatches.has(n.id);
 
-          let alpha = animMap.get(n.id)?.alpha ?? 1;
+          let alpha = p.alpha;
           if (normalizedFilter && !isFilterHit) {
             alpha *= 0.14;
           } else if (activeFocusNodeId && !isEgo) {
             alpha *= 0.18;
-          } else if (focusCat && n.categoryId !== focusCat && !n.isSeed) {
-            alpha *= 0.25;
           }
+
+          if (alpha < 0.015) continue;
 
           const baseRadius = n.isSeed
             ? 10.5
@@ -855,20 +970,22 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
             baseRadius *
             sizeScale *
             zoomNodeFactor *
+            p.scale *
             (isSelected ? 1.38 : isHovered ? 1.25 : isFilterHit ? 1.25 : 1);
 
           ctx.save();
           ctx.globalAlpha = alpha;
 
           // Focus ring for selected, seed, or filter match
-          if (isSelected || n.isSeed || isFilterHit) {
+          if ((isSelected || n.isSeed || isFilterHit) && alpha > 0.25) {
             ctx.beginPath();
             ctx.arc(p.sx, p.sy, r + (isSelected ? 5.5 : 4), 0, Math.PI * 2);
-            ctx.strokeStyle = isFilterHit && !isSelected
-              ? dark
-                ? '#FBBF24'
-                : '#D97706'
-              : color.primary;
+            ctx.strokeStyle =
+              isFilterHit && !isSelected
+                ? dark
+                  ? '#FBBF24'
+                  : '#D97706'
+                : color.primary;
             ctx.lineWidth = isSelected ? 2 : 1.4;
             ctx.stroke();
           }
@@ -878,7 +995,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           ctx.fillStyle = n.isSeed ? (dark ? '#F8FAFC' : '#0F172A') : color.fill;
           ctx.fill();
 
-          if (n.isHub || isSelected || isHovered || cam.zoom > 1.15) {
+          if ((n.isHub || isSelected || isHovered || cam.zoom > 1.15) && alpha > 0.25) {
             ctx.lineWidth = isSelected ? 2 : 1.1;
             ctx.strokeStyle = dark ? '#080B12' : '#FFFFFF';
             ctx.stroke();
@@ -886,11 +1003,18 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           ctx.restore();
         }
 
-        // 4. Smart Collision-Free Word Labels (progressively reveals all words on zoom!)
-        const prioritized = visibleNodes
+        // 4. Smart Collision-Free Word Labels (smoothly respects animated visibility)
+        const prioritized = renderedNodes
           .filter((n) => {
             const p = screenPosById.get(n.id);
-            return p && p.sx >= -40 && p.sx <= width + 40 && p.sy >= -20 && p.sy <= height + 20;
+            return (
+              p &&
+              p.alpha > 0.28 &&
+              p.sx >= -40 &&
+              p.sx <= width + 40 &&
+              p.sy >= -20 &&
+              p.sy <= height + 20
+            );
           })
           .sort((a, b) => {
             const score = (node: SemanticNode) => {
@@ -908,7 +1032,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
         const labelPadX = density === 'dense' ? 4 : density === 'sparse' ? 14 : 8;
         const labelPadY = density === 'dense' ? 2 : density === 'sparse' ? 8 : 4;
         const maxLabels =
-          density === 'dense' ? 240 : density === 'sparse' ? 65 : 135;
+          density === 'dense' ? 240 : density === 'sparse' ? 65 : hasActiveFocusIsolation ? 180 : 135;
 
         const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
         let labelsDrawn = 0;
@@ -924,12 +1048,12 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
             n.isSeed ||
             n.isHub ||
             filterMatches.has(n.id) ||
-            egoNeighborIds.has(n.id);
+            egoNeighborIds.has(n.id) ||
+            hasActiveFocusIsolation;
 
           // Skip dim background labels when an ego-network or search filter is active
           if (activeFocusNodeId && !egoNeighborIds.has(n.id)) continue;
           if (normalizedFilter && !filterMatches.has(n.id)) continue;
-          if (focusCat && n.categoryId !== focusCat && !n.isSeed) continue;
 
           // Only show minor satellite labels when zoomed in enough or density permits
           if (!isImportant && cam.zoom < 0.52 && density !== 'dense') continue;
@@ -948,7 +1072,8 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               : `500 ${fontSize}px "DM Sans", sans-serif`;
 
           const tw = ctx.measureText(n.word).width;
-          const baseRadius = (n.isSeed ? 10.5 : n.isHub ? 6.8 : 4.5) * sizeScale * zoomNodeFactor;
+          const baseRadius =
+            (n.isSeed ? 10.5 : n.isHub ? 6.8 : 4.5) * sizeScale * zoomNodeFactor * p.scale;
           const lx = p.sx;
           const ly = p.sy - baseRadius - 7;
 
@@ -982,6 +1107,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
 
           const color = getCategoryColor(n.categoryIndex, dark);
           ctx.save();
+          ctx.globalAlpha = Math.min(1, p.alpha);
           ctx.fillStyle = dark ? 'rgba(8, 11, 18, 0.80)' : 'rgba(248, 250, 252, 0.88)';
           ctx.fillRect(lx - tw / 2 - 3.5, ly - fontSize / 2 - 2, tw + 7, fontSize + 4);
 
@@ -1001,11 +1127,12 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
           ctx.restore();
         }
 
-        // 5. Cartographic Cluster Titles (fade out smoothly when deeply zoomed into a cluster)
-        if (hullsOn && cam.zoom < 1.85) {
-          const titleAlpha = Math.max(0, Math.min(1, (1.85 - cam.zoom) / 0.65));
+        // 5. Cartographic Cluster Titles (smoothly modulated by animated hull opacity)
+        if (hullsOn && cam.zoom < 1.95) {
+          const titleZoomAlpha = Math.max(0, Math.min(1, (1.95 - cam.zoom) / 0.65));
           for (const cat of curAtlas.categories) {
-            if (hiddenCats.has(cat.id)) continue;
+            const hAlpha = hullAlphaMap.get(cat.id) ?? 0;
+            if (hAlpha < 0.18) continue;
             const hull = nextHullCache.get(cat.id);
             if (!hull || hull.length === 0) continue;
 
@@ -1023,10 +1150,12 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
             if (sx < -120 || sx > width + 120 || sy < -30 || sy > height + 30) continue;
 
             const color = getCategoryColor(cat.colorIndex, dark);
-            const isHoveredCat = hoveredCategoryIdRef.current === cat.id || focusCat === cat.id;
+            const isHoveredCat =
+              hoveredCategoryIdRef.current === cat.id ||
+              (hasActiveFocusIsolation && focusCats.has(cat.id));
 
             ctx.save();
-            ctx.globalAlpha = titleAlpha * (focusCat && focusCat !== cat.id ? 0.35 : 0.96);
+            ctx.globalAlpha = titleZoomAlpha * Math.min(0.96, hAlpha * 1.15);
             ctx.font = '600 11.5px "Plus Jakarta Sans", sans-serif';
             const titleText = cat.name;
             const countText = ` · ${cat.wordCount}`;
@@ -1037,7 +1166,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
 
             ctx.fillStyle = dark ? 'rgba(8, 11, 18, 0.88)' : 'rgba(255, 255, 255, 0.92)';
             ctx.strokeStyle = isHoveredCat ? color.primary : color.hullStroke;
-            ctx.lineWidth = 1;
+            ctx.lineWidth = isHoveredCat ? 1.5 : 1;
             const rx = sx - totalW / 2 - 9;
             const ry = sy - 11;
             const rw = totalW + 18;
@@ -1062,7 +1191,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
 
         ctx.restore();
 
-        // 6. Render compact interactive Minimap (when in cluster or graph mode)
+        // 6. Render compact interactive Minimap (reflects live animated node visibility!)
         const mini = minimapRef.current;
         if (mini && curAtlas.nodes.length > 0) {
           const mctx = mini.getContext('2d');
@@ -1077,7 +1206,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               maxX = -Infinity,
               minY = Infinity,
               maxY = -Infinity;
-            for (const n of visibleNodes) {
+            for (const n of curAtlas.nodes) {
               const st = animMap.get(n.id);
               if (!st) continue;
               minX = Math.min(minX, st.x);
@@ -1085,37 +1214,46 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
               minY = Math.min(minY, st.y);
               maxY = Math.max(maxY, st.y);
             }
-            const pad = 90;
-            minX -= pad;
-            maxX += pad;
-            minY -= pad;
-            maxY += pad;
-            const bw = Math.max(1, maxX - minX);
-            const bh = Math.max(1, maxY - minY);
-            const mScale = Math.min((mw - 12) / bw, (mh - 12) / bh);
-            const ox = (mw - bw * mScale) / 2 - minX * mScale;
-            const oy = (mh - bh * mScale) / 2 - minY * mScale;
+            if (Number.isFinite(minX)) {
+              const pad = 90;
+              minX -= pad;
+              maxX += pad;
+              minY -= pad;
+              maxY += pad;
+              const bw = Math.max(1, maxX - minX);
+              const bh = Math.max(1, maxY - minY);
+              const mScale = Math.min((mw - 12) / bw, (mh - 12) / bh);
+              const ox = (mw - bw * mScale) / 2 - minX * mScale;
+              const oy = (mh - bh * mScale) / 2 - minY * mScale;
 
-            for (const n of visibleNodes) {
-              const st = animMap.get(n.id);
-              if (!st) continue;
-              const col = getCategoryColor(n.categoryIndex, dark);
-              mctx.fillStyle = col.fill;
-              const mx = st.x * mScale + ox;
-              const my = st.y * mScale + oy;
-              mctx.fillRect(mx - 1, my - 1, n.isHub || n.isSeed ? 2.6 : 1.6, n.isHub || n.isSeed ? 2.6 : 1.6);
+              for (const n of renderedNodes) {
+                const st = animMap.get(n.id);
+                if (!st || st.alpha < 0.04) continue;
+                const col = getCategoryColor(n.categoryIndex, dark);
+                mctx.globalAlpha = st.alpha;
+                mctx.fillStyle = col.fill;
+                const mx = st.x * mScale + ox;
+                const my = st.y * mScale + oy;
+                mctx.fillRect(
+                  mx - 1,
+                  my - 1,
+                  n.isHub || n.isSeed ? 2.6 : 1.6,
+                  n.isHub || n.isSeed ? 2.6 : 1.6
+                );
+              }
+              mctx.globalAlpha = 1;
+
+              // Viewport indicator rectangle
+              const vpLeft = (cam.x - width / (2 * cam.zoom)) * mScale + ox;
+              const vpTop = (cam.y - height / (2 * cam.zoom)) * mScale + oy;
+              const vpW = (width / cam.zoom) * mScale;
+              const vpH = (height / cam.zoom) * mScale;
+              mctx.strokeStyle = dark ? '#38BDF8' : '#2563EB';
+              mctx.lineWidth = 1.25;
+              mctx.fillStyle = dark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(37, 99, 235, 0.10)';
+              mctx.fillRect(vpLeft, vpTop, vpW, vpH);
+              mctx.strokeRect(vpLeft, vpTop, vpW, vpH);
             }
-
-            // Viewport indicator rectangle
-            const vpLeft = (cam.x - width / (2 * cam.zoom)) * mScale + ox;
-            const vpTop = (cam.y - height / (2 * cam.zoom)) * mScale + oy;
-            const vpW = (width / cam.zoom) * mScale;
-            const vpH = (height / cam.zoom) * mScale;
-            mctx.strokeStyle = dark ? '#38BDF8' : '#2563EB';
-            mctx.lineWidth = 1.25;
-            mctx.fillStyle = dark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(37, 99, 235, 0.10)';
-            mctx.fillRect(vpLeft, vpTop, vpW, vpH);
-            mctx.strokeRect(vpLeft, vpTop, vpW, vpH);
           }
         }
 
@@ -1126,7 +1264,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       return () => cancelAnimationFrame(animFrameId);
     }, []);
 
-    // Hit testing helpers
+    // Hit testing helpers (ignore smoothly hidden/isolated-out nodes)
     const findNodeAtScreen = useCallback(
       (sx: number, sy: number): SemanticNode | null => {
         if (!atlas) return null;
@@ -1137,9 +1275,8 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
         let best: SemanticNode | null = null;
         let bestDist = 16;
         for (const n of atlas.nodes) {
-          if (hiddenCategoryIds.has(n.categoryId)) continue;
           const st = animMap.get(n.id);
-          if (!st) continue;
+          if (!st || st.alpha < 0.25) continue;
           const nx = (st.x - cam.x) * cam.zoom + width / 2;
           const ny = (st.y - cam.y) * cam.zoom + height / 2;
           const d = Math.hypot(sx - nx, sy - ny);
@@ -1150,7 +1287,7 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
         }
         return best;
       },
-      [atlas, hiddenCategoryIds]
+      [atlas]
     );
 
     const findMathCandidateAtScreen = useCallback(
@@ -1278,16 +1415,14 @@ export const SemanticCanvas = forwardRef<SemanticCanvasHandle, SemanticCanvasPro
       if (hitCat) {
         onSelectNode(null);
         onFocusCategory(hitCat);
-        zoomToCategory(hitCat);
         return;
       }
 
-      // Clicked empty canvas space -> clear node selection
+      // Clicked empty canvas space -> clear node selection or exit focus mode
       if (selectedNodeId) {
         onSelectNode(null);
-      } else if (focusedCategoryId) {
+      } else if (focusModeActive && focusedCategoryIds.size > 0) {
         onFocusCategory(null);
-        fitAll();
       }
     };
 
