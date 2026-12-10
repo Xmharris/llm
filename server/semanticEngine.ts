@@ -1399,7 +1399,6 @@ Provide:
     }));
   } else {
     // Fallback geometric trajectory if embedding service unavailable
-    const scale = 240;
     let cx = -180;
     let cy = 40;
     steps = cleanTerms.map((t, i) => {
